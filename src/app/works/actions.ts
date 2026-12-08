@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireVerifiedArtist } from "@/lib/guards";
 import { GENESIS_HASH, sha256Hex } from "@/lib/canonical";
+import { isArtworkBlobPathname, isSafeArtworkId, ownBlobHost } from "@/lib/blob-paths";
 import {
   buildStatement,
   normalizeName,
@@ -181,17 +182,26 @@ export async function attachImage(input: {
   }
   const kind = input.kind as ImageKindName;
 
-  // Only accept files from our own Blob store, uploaded under this artwork's folder.
+  // Only accept files from this project's own Blob store, directly inside this artwork's folder.
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(input.url);
   } catch {
     return { ok: false, message: "Lyen foto a pa bon." };
   }
+  const blobHost = ownBlobHost();
+  if (!blobHost) {
+    console.error("attachImage: Blob store not configured (BLOB_READ_WRITE_TOKEN / BLOB_STORE_ID)");
+    return { ok: false, message: "Nou pa t ka li foto a. Eseye ankò." };
+  }
   if (
+    !isSafeArtworkId(input.artworkId) ||
     parsedUrl.protocol !== "https:" ||
-    !parsedUrl.hostname.endsWith(".blob.vercel-storage.com") ||
-    !parsedUrl.pathname.startsWith(`/artworks/${input.artworkId}/`) ||
+    parsedUrl.hostname !== blobHost ||
+    parsedUrl.port ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    !isArtworkBlobPathname(parsedUrl.pathname, input.artworkId) ||
     parsedUrl.search ||
     parsedUrl.hash
   ) {
