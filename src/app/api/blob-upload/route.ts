@@ -3,14 +3,13 @@ import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { IMAGE_KINDS } from "@/lib/labels";
+import { MAX_PHOTO_BYTES, PHOTO_CONTENT_TYPES } from "@/lib/photo";
 import { isAllowedUploadPathname, isSafeArtworkId } from "@/lib/blob-paths";
 
 // Issues short-lived upload tokens so photos go straight from the phone to
 // Vercel Blob (server actions are capped at 1 MB, photos are bigger).
 // The database record is created afterwards by the attachImage action,
 // which re-downloads and hashes the file.
-
-export const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 
 export async function POST(request: Request) {
   const body = (await request.json()) as HandleUploadBody;
@@ -56,7 +55,7 @@ export async function POST(request: Request) {
         }
 
         return {
-          allowedContentTypes: ["image/jpeg", "image/png", "image/webp"],
+          allowedContentTypes: [...PHOTO_CONTENT_TYPES],
           maximumSizeInBytes: MAX_PHOTO_BYTES,
           addRandomSuffix: true,
           allowOverwrite: false,

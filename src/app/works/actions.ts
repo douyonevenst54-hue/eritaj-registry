@@ -20,14 +20,13 @@ import {
   REQUIRED_KINDS,
   type ImageKindName,
 } from "@/lib/labels";
+import { MAX_PHOTO_BYTES, readBodyCapped, sniffPhotoType } from "@/lib/photo";
 import {
   computeContentHash,
   computeDeclarationHash,
   computeEventHash,
   type EventForHash,
 } from "@/lib/provenance";
-
-const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 
 export type FormState =
   | { status: "idle" }
@@ -225,10 +224,17 @@ export async function attachImage(input: {
   };
 
   // Hash the file ourselves: the stored fingerprint must come from the server.
-  const res = await fetch(url, { cache: "no-store" });
-  if (!res.ok) return reject("Nou pa t ka li foto a. Eseye ankò.");
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > MAX_PHOTO_BYTES) return reject("Foto a twò gwo (maksimòm 15 MB).");
+  let bytes: Uint8Array | null;
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) return reject("Nou pa t ka li foto a. Eseye ankò.");
+    bytes = await readBodyCapped(res, MAX_PHOTO_BYTES);
+  } catch (err) {
+    console.error("attachImage: photo download failed", err);
+    return reject("Nou pa t ka li foto a. Eseye ankò.");
+  }
+  if (!bytes) return reject("Foto a twò gwo (maksimòm 15 MB).");
+  if (!sniffPhotoType(bytes)) return reject("Voye yon foto JPG, PNG oswa WebP.");
 
   const sha256 = sha256Hex(bytes);
   if (sha256 !== input.clientSha256.toLowerCase()) {

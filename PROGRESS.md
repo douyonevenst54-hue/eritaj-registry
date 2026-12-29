@@ -28,3 +28,24 @@
 **Open for the owner:**
 - If the deployment authenticates Blob with Vercel OIDC (`BLOB_STORE_ID`) instead of `BLOB_READ_WRITE_TOKEN`, make sure `BLOB_STORE_ID` is set, or photo attaching will be refused. Should `.env.example` (later TODO item) list `BLOB_STORE_ID` too?
 - Still open from yesterday: per-IP login limit storage (Postgres table vs. KV/Upstash).
+
+## 2026-12-28 — Safer photo download (TODO item 3)
+
+This branch goes straight to `main` and carries the commits of the open PRs #1 and #2. Merging it lands all of them; or merge those first and it shrinks to this item.
+
+**Done**
+- `attachImage` stops downloading a photo once it passes 15 MB. Before, it read the whole file into memory first.
+- The server checks the file's first bytes and refuses anything that is not JPEG, PNG or WebP. Before, an HTML page sent as a photo was saved.
+- If the download breaks off, the artist sees the usual "try again" message and the unsaved file is removed. Before, the action crashed and left the file behind.
+- The size limit and the allowed types now live in one place, `src/lib/photo.ts`, used by the upload form, the upload route and `attachImage`.
+
+**Verification**
+- `npm run lint`, `npx tsc --noEmit`, `npm run build` with placeholder database URLs: exit 0
+- Ran the old and new `attachImage` side by side with a local file server and a fake database (a throwaway script, not committed), 14 cases. Valid photos, including one of exactly 15 MB, are saved with the same fingerprint as before. For an 80 MB file, the server sent 16 MB instead of 80.
+- No automated test was added: the repo has no test runner yet. That is TODO item 5.
+- Not tried in a browser or against the real Blob store.
+
+**Left open / questions for the owner**
+- Only the first bytes are checked, so a damaged photo that starts correctly is still accepted.
+- Still waiting: where should the per-IP login limit be stored, a Postgres table or Vercel KV/Upstash?
+- Still waiting: if production uses Vercel OIDC for Blob, `BLOB_STORE_ID` must be set or photos are refused.
