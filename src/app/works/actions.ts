@@ -6,6 +6,7 @@ import { redirect } from "next/navigation";
 import { prisma } from "@/lib/prisma";
 import { requireVerifiedArtist } from "@/lib/guards";
 import { GENESIS_HASH, sha256Hex } from "@/lib/canonical";
+import { isArtworkBlobPathname, isSafeArtworkId, ownBlobHost } from "@/lib/blob-paths";
 import {
   buildStatement,
   normalizeName,
@@ -19,14 +20,13 @@ import {
   REQUIRED_KINDS,
   type ImageKindName,
 } from "@/lib/labels";
+import { MAX_PHOTO_BYTES, readBodyCapped, sniffPhotoType } from "@/lib/photo";
 import {
   computeContentHash,
   computeDeclarationHash,
   computeEventHash,
   type EventForHash,
 } from "@/lib/provenance";
-
-const MAX_PHOTO_BYTES = 15 * 1024 * 1024;
 
 export type FormState =
   | { status: "idle" }
@@ -164,37 +164,77 @@ export async function attachImage(input: {
 }): Promise<{ ok: true } | { ok: false; message: string }> {
   const { artist } = await requireVerifiedArtist();
 
-  const reject = async (message: string) => {
-    await deleteBlobs([input.url]);
-    return { ok: false as const, message };
-  };
+  // Server actions are public endpoints: check the shape before using anything.
+  if (
+    typeof input !== "object" ||
+    input === null ||
+    typeof input.artworkId !== "string" ||
+    typeof input.kind !== "string" ||
+    typeof input.url !== "string" ||
+    typeof input.clientSha256 !== "string"
+  ) {
+    return { ok: false, message: "Demann lan pa bon." };
+  }
 
-  if (!(IMAGE_KINDS as readonly string[]).includes(input.kind)) return reject("Kalite foto a pa bon.");
+  if (!(IMAGE_KINDS as readonly string[]).includes(input.kind)) {
+    return { ok: false, message: "Kalite foto a pa bon." };
+  }
   const kind = input.kind as ImageKindName;
 
-  // Only accept files from our own Blob store, uploaded under this artwork's folder.
+  // Only accept files from this project's own Blob store, directly inside this artwork's folder.
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(input.url);
   } catch {
     return { ok: false, message: "Lyen foto a pa bon." };
   }
+  const blobHost = ownBlobHost();
+  if (!blobHost) {
+    console.error("attachImage: Blob store not configured (BLOB_READ_WRITE_TOKEN / BLOB_STORE_ID)");
+    return { ok: false, message: "Nou pa t ka li foto a. Eseye ankò." };
+  }
   if (
+    !isSafeArtworkId(input.artworkId) ||
     parsedUrl.protocol !== "https:" ||
-    !parsedUrl.hostname.endsWith(".blob.vercel-storage.com") ||
-    !parsedUrl.pathname.startsWith(`/artworks/${input.artworkId}/`)
+    parsedUrl.hostname !== blobHost ||
+    parsedUrl.port ||
+    parsedUrl.username ||
+    parsedUrl.password ||
+    !isArtworkBlobPathname(parsedUrl.pathname, input.artworkId) ||
+    parsedUrl.search ||
+    parsedUrl.hash
   ) {
     return { ok: false, message: "Lyen foto a pa bon." };
   }
+  // Use the parsed (normalized) URL from here on, so what we checked is what we fetch/store/delete.
+  const url = parsedUrl.href;
 
   const draft = await loadOwnDraft(input.artworkId, artist.id);
-  if (!draft) return reject("Nou pa jwenn bouyon sa a.");
+  if (!draft) return { ok: false, message: "Nou pa jwenn bouyon sa a." };
+
+  // A file already attached to any artwork must never be deleted from here.
+  const alreadyAttached = await prisma.artworkImage.findFirst({ where: { url }, select: { id: true } });
+  if (alreadyAttached) return { ok: false, message: "Foto sa a deja la." };
+
+  // Only now is it safe to clean up the uploaded file on failure: it sits under
+  // the caller's own draft folder and no record points at it.
+  const reject = async (message: string) => {
+    await deleteBlobs([url]);
+    return { ok: false as const, message };
+  };
 
   // Hash the file ourselves: the stored fingerprint must come from the server.
-  const res = await fetch(input.url, { cache: "no-store" });
-  if (!res.ok) return reject("Nou pa t ka li foto a. Eseye ankò.");
-  const bytes = new Uint8Array(await res.arrayBuffer());
-  if (bytes.byteLength > MAX_PHOTO_BYTES) return reject("Foto a twò gwo (maksimòm 15 MB).");
+  let bytes: Uint8Array | null;
+  try {
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) return reject("Nou pa t ka li foto a. Eseye ankò.");
+    bytes = await readBodyCapped(res, MAX_PHOTO_BYTES);
+  } catch (err) {
+    console.error("attachImage: photo download failed", err);
+    return reject("Nou pa t ka li foto a. Eseye ankò.");
+  }
+  if (!bytes) return reject("Foto a twò gwo (maksimòm 15 MB).");
+  if (!sniffPhotoType(bytes)) return reject("Voye yon foto JPG, PNG oswa WebP.");
 
   const sha256 = sha256Hex(bytes);
   if (sha256 !== input.clientSha256.toLowerCase()) {
@@ -214,7 +254,7 @@ export async function attachImage(input: {
   }
 
   await prisma.artworkImage.create({
-    data: { artworkId: draft.id, kind, url: input.url, sha256 },
+    data: { artworkId: draft.id, kind, url, sha256 },
   });
 
   revalidatePath(`/works/${draft.id}`);

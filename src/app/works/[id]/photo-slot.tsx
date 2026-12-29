@@ -3,10 +3,8 @@
 import { upload } from "@vercel/blob/client";
 import { useRouter } from "next/navigation";
 import { useId, useState } from "react";
+import { MAX_PHOTO_BYTES, PHOTO_CONTENT_TYPES } from "@/lib/photo";
 import { attachImage } from "../actions";
-
-const ALLOWED = ["image/jpeg", "image/png", "image/webp"];
-const MAX_BYTES = 15 * 1024 * 1024;
 
 async function sha256OfFile(file: File): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", await file.arrayBuffer());
@@ -34,11 +32,11 @@ export function PhotoSlot({
     e.target.value = "";
     if (!file) return;
 
-    if (!ALLOWED.includes(file.type)) {
+    if (!(PHOTO_CONTENT_TYPES as readonly string[]).includes(file.type)) {
       setError("Voye yon foto JPG, PNG oswa WebP.");
       return;
     }
-    if (file.size > MAX_BYTES) {
+    if (file.size > MAX_PHOTO_BYTES) {
       setError("Foto a twò gwo (maksimòm 15 MB).");
       return;
     }
@@ -78,7 +76,7 @@ export function PhotoSlot({
       <input
         id={inputId}
         type="file"
-        accept={ALLOWED.join(",")}
+        accept={PHOTO_CONTENT_TYPES.join(",")}
         onChange={onChange}
         disabled={busy}
         className="sr-only"
